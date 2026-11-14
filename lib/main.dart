@@ -397,6 +397,11 @@ Widget fxLineWidget(String src,
   }
 
   void mathSeg(String m) {
+    if (!m.contains(r'\')) {
+      // فرمول ساده (بدون LaTeX) با رندر اختصاصی
+      kids.add(mathLinear(m.trim(), fs));
+      return;
+    }
     var last = 0;
     for (final mt in _faRun.allMatches(m)) {
       final pre = m.substring(last, mt.start).trim();
@@ -431,6 +436,420 @@ Widget fxLineWidget(String src,
   }
   return Directionality(
       textDirection: rtl ? TextDirection.rtl : TextDirection.ltr, child: child);
+}
+
+// ==================== فرمول ساده (بدون کد LaTeX) ====================
+// کسر: a/b یا (x+1)/(2)   توان: x^2 یا x^(n+1)   اندیس: x_1   ریشه: √(x)
+// نمادها (≤ ≥ < > ∈ ∪ ...) و کروشه [ ] و آکولاد { } همان‌طور که نوشته می‌شوند؛
+// کلمات فارسی هم در هر جای فرمول (حتی صورت و مخرج کسر) مجازند.
+abstract class MNode {}
+
+class MText extends MNode {
+  final String s;
+  MText(this.s);
+}
+
+class MFrac extends MNode {
+  final List<MNode> a, b;
+  MFrac(this.a, this.b);
+}
+
+class MSqrt extends MNode {
+  final List<MNode> a;
+  MSqrt(this.a);
+}
+
+class MGroup extends MNode {
+  final String o, c;
+  final List<MNode> a;
+  MGroup(this.o, this.c, this.a);
+}
+
+class MScript extends MNode {
+  final MNode base;
+  List<MNode>? sup;
+  List<MNode>? sub;
+  MScript(this.base);
+}
+
+const _mSupMap = {
+  '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6',
+  '⁷': '7', '⁸': '8', '⁹': '9', '⁺': '+', '⁻': '-', 'ⁿ': 'n',
+};
+const _mSubMap = {
+  '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6',
+  '₇': '7', '₈': '8', '₉': '9',
+};
+
+// تبدیل بالانویس/زیرنویس یونیکد (x² ، x₁) به ^( ) و _( )
+String _mPre(String s) {
+  final b = StringBuffer();
+  var i = 0;
+  while (i < s.length) {
+    final ch = s[i];
+    if (_mSupMap.containsKey(ch)) {
+      final t = StringBuffer();
+      while (i < s.length && _mSupMap.containsKey(s[i])) {
+        t.write(_mSupMap[s[i]]);
+        i++;
+      }
+      b.write('^($t)');
+    } else if (_mSubMap.containsKey(ch)) {
+      final t = StringBuffer();
+      while (i < s.length && _mSubMap.containsKey(s[i])) {
+        t.write(_mSubMap[s[i]]);
+        i++;
+      }
+      b.write('_($t)');
+    } else {
+      b.write(ch);
+      i++;
+    }
+  }
+  return b.toString();
+}
+
+class _MP {
+  final String s;
+  int i = 0;
+  _MP(this.s);
+
+  static const _open = {'(': ')', '[': ']', '{': '}'};
+  static final _opRun = RegExp(r'[0-9A-Za-z\u0600-\u06FF.]');
+  static final _trailRun = RegExp(r'[0-9A-Za-z\u0600-\u06FF.]+$');
+  static final _digit = RegExp(r'[0-9\u06F0-\u06F9\u0660-\u0669]');
+  static final _baseTail = RegExp(r'[0-9\u06F0-\u06F9\u0660-\u0669]+$|\S$');
+
+  List<MNode> parseSeq([String? closer]) {
+    final out = <MNode>[];
+    final buf = StringBuffer();
+    void flush() {
+      if (buf.isNotEmpty) {
+        out.add(MText(buf.toString()));
+        buf.clear();
+      }
+    }
+
+    while (i < s.length) {
+      final c = s[i];
+      if (closer != null && c == closer) break;
+      if (_open.containsKey(c)) {
+        flush();
+        i++;
+        final close = _open[c]!;
+        final inner = parseSeq(close);
+        if (i < s.length && s[i] == close) i++;
+        out.add(MGroup(c, close, inner));
+        continue;
+      }
+      if (c == '√') {
+        flush();
+        i++;
+        out.add(MSqrt(parseOperand()));
+        continue;
+      }
+      if (c == '/') {
+        flush();
+        List<MNode>? numer;
+        if (out.isNotEmpty) {
+          final last = out.last;
+          if (last is MText) {
+            final m = _trailRun.firstMatch(last.s);
+            if (m != null) {
+              out.removeLast();
+              final head = last.s.substring(0, m.start);
+              if (head.isNotEmpty) out.add(MText(head));
+              numer = [MText(m.group(0)!)];
+            }
+          } else if (last is MGroup && last.o == '(') {
+            out.removeLast();
+            numer = last.a;
+          } else {
+            out.removeLast();
+            numer = [last];
+          }
+        }
+        i++;
+        if (numer == null) {
+          out.add(MText('/'));
+          continue;
+        }
+        out.add(MFrac(numer, parseOperand()));
+        continue;
+      }
+      if (c == '^' || c == '_') {
+        flush();
+        MNode base = MText('');
+        if (out.isNotEmpty) {
+          final last = out.last;
+          if (last is MText) {
+            final m = _baseTail.firstMatch(last.s);
+            if (m != null) {
+              out.removeLast();
+              final head = last.s.substring(0, m.start);
+              if (head.isNotEmpty) out.add(MText(head));
+              base = MText(m.group(0)!);
+            }
+          } else {
+            out.removeLast();
+            base = last;
+          }
+        }
+        out.add(applyScripts(base));
+        continue;
+      }
+      buf.write(c);
+      i++;
+    }
+    flush();
+    return out;
+  }
+
+  // یک «عملوند»: گروه پرانتزی، یا دنباله‌ای از حرف/رقم/کلمه
+  List<MNode> parseOperand() {
+    if (i >= s.length) return [];
+    final c = s[i];
+    if (c == '(') {
+      i++;
+      final inner = parseSeq(')');
+      if (i < s.length && s[i] == ')') i++;
+      if (i < s.length && (s[i] == '^' || s[i] == '_')) {
+        return [applyScripts(MGroup('(', ')', inner))];
+      }
+      return inner;
+    }
+    if (_open.containsKey(c)) {
+      i++;
+      final close = _open[c]!;
+      final inner = parseSeq(close);
+      if (i < s.length && s[i] == close) i++;
+      return [applyScripts(MGroup(c, close, inner))];
+    }
+    final b = StringBuffer();
+    while (i < s.length && _opRun.hasMatch(s[i])) {
+      b.write(s[i]);
+      i++;
+    }
+    if (b.isEmpty) return [];
+    return [applyScripts(MText(b.toString()))];
+  }
+
+  MNode applyScripts(MNode base) {
+    MScript? sc = base is MScript ? base : null;
+    while (i < s.length && (s[i] == '^' || s[i] == '_')) {
+      final isSup = s[i] == '^';
+      i++;
+      final arg = parseScriptArg();
+      sc ??= MScript(base);
+      if (isSup) {
+        sc.sup = arg;
+      } else {
+        sc.sub = arg;
+      }
+    }
+    return sc ?? base;
+  }
+
+  List<MNode> parseScriptArg() {
+    if (i >= s.length) return [];
+    if (s[i] == '(') {
+      i++;
+      final inner = parseSeq(')');
+      if (i < s.length && s[i] == ')') i++;
+      return inner;
+    }
+    final b = StringBuffer();
+    if (s[i] == '-' || s[i] == '+') {
+      b.write(s[i]);
+      i++;
+    }
+    if (i < s.length && _digit.hasMatch(s[i])) {
+      while (i < s.length && _digit.hasMatch(s[i])) {
+        b.write(s[i]);
+        i++;
+      }
+    } else if (i < s.length && RegExp(r'[A-Za-z\u0621-\u064A]').hasMatch(s[i])) {
+      b.write(s[i]);
+      i++;
+    }
+    return b.isEmpty ? [] : [MText(b.toString())];
+  }
+}
+
+// کلمات فارسی (با حروف؛ ارقام جزو آن نیستند تا فرمول‌های عددی تکه‌تکه نشوند)
+final _mFa = RegExp(
+    r'[\u0621-\u064A\u066E-\u06D5\u06FA-\u06FF\u200c]+(?:[ \u00a0]+[\u0621-\u064A\u066E-\u06D5\u06FA-\u06FF\u200c]+)*');
+
+class _RadPainter extends CustomPainter {
+  @override
+  void paint(Canvas c, Size s) {
+    final p = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..strokeJoin = StrokeJoin.miter;
+    final w = s.width, h = s.height;
+    final path = Path()
+      ..moveTo(0, h * 0.62)
+      ..lineTo(w * 0.28, h * 0.55)
+      ..lineTo(w * 0.62, h - 1)
+      ..lineTo(w, 1.0);
+    c.drawPath(path, p);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter old) => false;
+}
+
+TextStyle _mStyle(double fs) => TextStyle(
+    fontSize: fs,
+    color: Colors.black,
+    fontFamily: kFxFont,
+    height: 1.2,
+    decoration: TextDecoration.none);
+
+Widget _mSlot(List<MNode> n, double fs) => n.isEmpty
+    ? SizedBox(width: fs * 0.5, height: fs * 0.9)
+    : _mSeq(n, fs);
+
+Widget _mNode(MNode n, double fs) {
+  if (n is MFrac) {
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: fs * 0.12),
+      child: IntrinsicWidth(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(child: _mSlot(n.a, fs)),
+            Container(
+                height: 1.4,
+                margin: const EdgeInsets.symmetric(vertical: 2),
+                color: Colors.black),
+            Center(child: _mSlot(n.b, fs)),
+          ],
+        ),
+      ),
+    );
+  }
+  if (n is MSqrt) {
+    return IntrinsicHeight(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(width: fs * 0.55, child: CustomPaint(painter: _RadPainter())),
+          Container(
+            padding: const EdgeInsets.fromLTRB(3, 2, 3, 0),
+            decoration: const BoxDecoration(
+                border: Border(top: BorderSide(width: 1.4, color: Colors.black))),
+            child: _mSlot(n.a, fs),
+          ),
+        ],
+      ),
+    );
+  }
+  if (n is MGroup) {
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Text(n.o, style: _mStyle(fs), textDirection: TextDirection.ltr),
+      if (n.a.isNotEmpty) _mSeq(n.a, fs),
+      Text(n.c, style: _mStyle(fs), textDirection: TextDirection.ltr),
+    ]);
+  }
+  if (n is MScript) {
+    final small = fs * 0.7;
+    final gap = fs * 0.55;
+    final side = <Widget>[];
+    if (n.sup != null) side.add(_mSeq(n.sup!, small));
+    if (n.sup != null && n.sub != null) {
+      side.add(SizedBox(height: fs * 0.1));
+    } else {
+      side.add(SizedBox(height: n.sup != null ? gap : 0));
+    }
+    if (n.sub != null) {
+      if (n.sup == null) side.add(SizedBox(height: gap));
+      side.add(_mSeq(n.sub!, small));
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        _mNode(n.base, fs),
+        Column(mainAxisSize: MainAxisSize.min, children: side),
+      ],
+    );
+  }
+  final t = (n as MText).s;
+  return Text(t, style: _mStyle(fs), textDirection: TextDirection.ltr);
+}
+
+// ساخت یک دنباله: بخش‌های فرمولی چپ‌به‌راست، کلمات فارسی راست‌به‌چپ
+Widget _mSeq(List<MNode> nodes, double fs) {
+  final units = <(bool, Widget)>[]; // (فارسی؟، ویجت)
+  var hasFa = false;
+  for (final n in nodes) {
+    if (n is MText) {
+      var last = 0;
+      for (final m in _mFa.allMatches(n.s)) {
+        if (m.start > last) {
+          units.add((false, Text(n.s.substring(last, m.start),
+              style: _mStyle(fs), textDirection: TextDirection.ltr)));
+        }
+        units.add((true, Text(m.group(0)!.trim(),
+            style: _mStyle(fs), textDirection: TextDirection.rtl)));
+        hasFa = true;
+        last = m.end;
+      }
+      if (last < n.s.length) {
+        units.add((false, Text(n.s.substring(last),
+            style: _mStyle(fs), textDirection: TextDirection.ltr)));
+      }
+    } else {
+      units.add((false, _mNode(n, fs)));
+    }
+  }
+  Widget ltrRow(List<Widget> w) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: w),
+      );
+  if (!hasFa) return ltrRow([for (final u in units) u.$2]);
+  // گروه‌بندی بخش‌های غیرفارسیِ پشت‌سرهم در یک ردیف چپ‌به‌راست
+  final out = <Widget>[];
+  var run = <Widget>[];
+  void endRun() {
+    if (run.isNotEmpty) {
+      out.add(ltrRow(run));
+      run = <Widget>[];
+    }
+  }
+
+  for (final u in units) {
+    if (u.$1) {
+      endRun();
+      out.add(u.$2);
+    } else {
+      run.add(u.$2);
+    }
+  }
+  endRun();
+  return Directionality(
+    textDirection: TextDirection.rtl,
+    child: Wrap(
+      textDirection: TextDirection.rtl,
+      spacing: fs * 0.3,
+      runSpacing: fs * 0.2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: out,
+    ),
+  );
+}
+
+Widget mathLinear(String src, double fs) {
+  final nodes = _MP(_mPre(src)).parseSeq();
+  return _mSeq(nodes, fs);
 }
 
 // ---------------- قالب‌بندی متن سؤال ----------------
@@ -2560,38 +2979,53 @@ class _EditorState extends State<Editor> {
   final lines = TextEditingController();
   final opts = List.generate(4, (_) => TextEditingController());
 
+  // (برچسب دکمه، متن درج‌شده، تعداد نویسه‌ی بازگشت مکان‌نما از انتها)
   static const syms = <(String, String, int)>[
-    ('کسر  a⁄b', r'\frac{}{}', 3),
-    ('توان  xⁿ', r'^{}', 1),
-    ('اندیس  xₙ', r'_{}', 1),
-    ('ریشه  √', r'\sqrt{}', 1),
-    ('π', r'\pi ', 0),
-    ('≤', r'\leq ', 0),
-    ('≥', r'\geq ', 0),
-    ('≠', r'\neq ', 0),
-    ('×', r'\times ', 0),
-    ('÷', r'\div ', 0),
-    ('±', r'\pm ', 0),
-    ('∞', r'\infty ', 0),
-    ('Σ', r'\sum ', 0),
-    ('∫', r'\int ', 0),
-    ('°', r'^\circ ', 0),
-    ('→', r'\rightarrow ', 0),
-    ('Δ', r'\Delta ', 0),
-    ('α', r'\alpha ', 0),
-    ('β', r'\beta ', 0),
-    ('θ', r'\theta ', 0),
-    ('حد  lim', r'\lim_{x \to }', 1),
-    ('log', r'\log_{}', 1),
-    ('sin', r'\sin ', 0),
-    ('cos', r'\cos ', 0),
-    ('tan', r'\tan ', 0),
-    ('∈', r'\in ', 0),
-    ('∪', r'\cup ', 0),
-    ('∩', r'\cap ', 0),
-    ('⊂', r'\subset ', 0),
-    ('⇒', r'\Rightarrow ', 0),
-    ('⇔', r'\Leftrightarrow ', 0),
+    ('کسر  a⁄b', '()/()', 4),
+    ('توان  xⁿ', '^()', 1),
+    ('اندیس  xₙ', '_()', 1),
+    ('ریشه  √', '√()', 1),
+    ('( )', '()', 1),
+    ('[ ]', '[]', 1),
+    ('{ }  مجموعه', '{}', 1),
+    ('<', '<', 0),
+    ('>', '>', 0),
+    ('≤', '≤', 0),
+    ('≥', '≥', 0),
+    ('≠', '≠', 0),
+    ('≈', '≈', 0),
+    ('=', '=', 0),
+    ('+', '+', 0),
+    ('−', '−', 0),
+    ('×', '×', 0),
+    ('÷', '÷', 0),
+    ('±', '±', 0),
+    ('x²', '²', 0),
+    ('x³', '³', 0),
+    ('∈', '∈', 0),
+    ('∉', '∉', 0),
+    ('⊂', '⊂', 0),
+    ('⊄', '⊄', 0),
+    ('∪', '∪', 0),
+    ('∩', '∩', 0),
+    ('∅', '∅', 0),
+    ('∞', '∞', 0),
+    ('π', 'π', 0),
+    ('°', '°', 0),
+    ('θ', 'θ', 0),
+    ('α', 'α', 0),
+    ('β', 'β', 0),
+    ('Δ', 'Δ', 0),
+    ('→', '→', 0),
+    ('⇒', '⇒', 0),
+    ('⇔', '⇔', 0),
+    ('∠', '∠', 0),
+    ('△', '△', 0),
+    ('⊥', '⊥', 0),
+    ('∥', '∥', 0),
+    ('≅', '≅', 0),
+    ('∑', '∑', 0),
+    ('∫', '∫', 0),
   ];
 
   @override
@@ -2863,14 +3297,14 @@ class _EditorState extends State<Editor> {
             minLines: 2,
             maxLines: 5,
             onChanged: (_) => setState(() {}),
-            style: hasPersian(formula.text)
-                ? null
-                : const TextStyle(fontFamily: 'monospace'),
+            style: const TextStyle(fontSize: 17),
             decoration: InputDecoration(
               filled: true,
               fillColor: Colors.white,
-              labelText:
-                  'فرمول (کلمات فارسی را بیرون از { } بنویسید؛ هر خط یک فرمول)',
+              helperMaxLines: 3,
+              helperText:
+                  'کسر: ۱/۲ یا (x+1)/(2)   •   توان: x^2   •   اندیس: x_1   •   ریشه: √(x)\nکلمات فارسی را هر جا خواستید بنویسید. زیر کادر، شکل نهایی نمایش داده می‌شود.',
+              labelText: 'فرمول را بنویسید (هر خط یک فرمول)',
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
             ),
           ),
