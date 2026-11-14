@@ -708,6 +708,31 @@ TextStyle _mStyle(double fs) => TextStyle(
     height: 1.2,
     decoration: TextDecoration.none);
 
+// نمایش بخش غیرفارسی فرمول با همان فونت ریاضی (KaTeX) قبلی؛
+// اگر ارقام فارسی داشته باشد با فونت فارسی چاپ می‌شود
+Widget _mTex(String t, double fs) {
+  if (t.trim().isEmpty) return SizedBox(width: fs * 0.3);
+  if (RegExp(r'[\u06F0-\u06F9\u0660-\u0669]').hasMatch(t)) {
+    return Text(t.trim(), style: _mStyle(fs), textDirection: TextDirection.ltr);
+  }
+  final tex = t
+      .trim()
+      .replaceAll('{', r'\{')
+      .replaceAll('}', r'\}')
+      .replaceAll('%', r'\%')
+      .replaceAll('#', r'\#')
+      .replaceAll('&', r'\&');
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Math.tex(
+      tex,
+      textStyle: TextStyle(fontSize: fs, color: Colors.black),
+      onErrorFallback: (_) =>
+          Text(t.trim(), style: _mStyle(fs), textDirection: TextDirection.ltr),
+    ),
+  );
+}
+
 Widget _mSlot(List<MNode> n, double fs) => n.isEmpty
     ? SizedBox(width: fs * 0.5, height: fs * 0.9)
     : _mSeq(n, fs);
@@ -751,9 +776,9 @@ Widget _mNode(MNode n, double fs) {
   }
   if (n is MGroup) {
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      Text(n.o, style: _mStyle(fs), textDirection: TextDirection.ltr),
+      _mTex(n.o, fs),
       if (n.a.isNotEmpty) _mSeq(n.a, fs),
-      Text(n.c, style: _mStyle(fs), textDirection: TextDirection.ltr),
+      _mTex(n.c, fs),
     ]);
   }
   if (n is MScript) {
@@ -779,8 +804,7 @@ Widget _mNode(MNode n, double fs) {
       ],
     );
   }
-  final t = (n as MText).s;
-  return Text(t, style: _mStyle(fs), textDirection: TextDirection.ltr);
+  return _mTex((n as MText).s, fs);
 }
 
 // ساخت یک دنباله: بخش‌های فرمولی چپ‌به‌راست، کلمات فارسی راست‌به‌چپ
@@ -792,8 +816,7 @@ Widget _mSeq(List<MNode> nodes, double fs) {
       var last = 0;
       for (final m in _mFa.allMatches(n.s)) {
         if (m.start > last) {
-          units.add((false, Text(n.s.substring(last, m.start),
-              style: _mStyle(fs), textDirection: TextDirection.ltr)));
+          units.add((false, _mTex(n.s.substring(last, m.start), fs)));
         }
         units.add((true, Text(m.group(0)!.trim(),
             style: _mStyle(fs), textDirection: TextDirection.rtl)));
@@ -801,8 +824,7 @@ Widget _mSeq(List<MNode> nodes, double fs) {
         last = m.end;
       }
       if (last < n.s.length) {
-        units.add((false, Text(n.s.substring(last),
-            style: _mStyle(fs), textDirection: TextDirection.ltr)));
+        units.add((false, _mTex(n.s.substring(last), fs)));
       }
     } else {
       units.add((false, _mNode(n, fs)));
