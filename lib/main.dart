@@ -371,7 +371,28 @@ bool lineRtl(String line) =>
 
 // ساخت ویجت یک خط: کلمات فارسی با متن عادی (راست‌چین و متصل)، فرمول‌ها با Math
 Widget fxLineWidget(String src,
-    {required bool textMode, double fs = 30, double? maxW}) {
+    {required bool textMode,
+    double fs = 30,
+    double? maxW,
+    bool justify = false,
+    double? boxW}) {
+  if (justify && textMode) {
+    final cells = splitCells(src);
+    if (cells.length > 1) {
+      return Directionality(
+        textDirection: lineRtl(src) ? TextDirection.rtl : TextDirection.ltr,
+        child: SizedBox(
+          width: boxW ?? 1100,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              for (final c in cells) fxLineWidget(c, textMode: true, fs: fs)
+            ],
+          ),
+        ),
+      );
+    }
+  }
   final parts = textMode ? splitDollar(src) : <(bool, String)>[(true, src)];
   final rtl = textMode ? lineRtl(src) : hasPersian(src);
   final kids = <Widget>[];
@@ -391,8 +412,19 @@ Widget fxLineWidget(String src,
           decoration: TextDecoration.none)));
 
   void words(String t) {
-    for (final w in t.split(RegExp(r'[ \u00a0\t]+'))) {
-      if (w.isNotEmpty) word(w);
+    // فاصله‌های پشت‌سرهم (دو اسپیس یا Tab) به صورت فضای خالی حفظ می‌شوند
+    for (final m in RegExp(r'[^ \u00a0\t]+|[ \u00a0\t]+').allMatches(t)) {
+      final tok = m.group(0)!;
+      final c0 = tok[0];
+      if (c0 == ' ' || c0 == '\u00a0' || c0 == '\t') {
+        var units = 0;
+        for (final ch in tok.split('')) {
+          units += ch == '\t' ? 4 : 1;
+        }
+        if (units >= 2) kids.add(SizedBox(width: fs * 0.3 * (units - 1)));
+      } else {
+        word(tok);
+      }
     }
   }
 
@@ -875,17 +907,71 @@ Widget mathLinear(String src, double fs) {
 }
 
 // ---------------- قالب‌بندی متن سؤال ----------------
-// بولد: **متن**    اندازه‌ی فونت: [۱۶] در ابتدای خط (عدد به پوینت)
-final _szRe = RegExp(r'^\s*\[(\d{1,2})\]\s?');
+// بولد: **متن**   اندازه‌ی فونت: [16]   چیدمان خط: [r] راست  [c] وسط  [l] چپ  [j] پخش در عرض
+// (علامت‌ها در ابتدای خط‌اند و در خروجی نمایش داده نمی‌شوند)
+final _optRe = RegExp(r'^\s*(?:\[(?:\d{1,2}|[rclj])\]\s?)+');
 
 double? lineSize(String l) {
-  final m = _szRe.firstMatch(l);
+  final m = _optRe.firstMatch(l);
   if (m == null) return null;
-  final v = double.tryParse(m.group(1)!);
+  final n = RegExp(r'\[(\d{1,2})\]').firstMatch(m.group(0)!);
+  if (n == null) return null;
+  final v = double.tryParse(n.group(1)!);
   return v == null ? null : v.clamp(8.0, 40.0).toDouble();
 }
 
-String stripSize(String l) => l.replaceFirst(_szRe, '');
+String lineAlign(String l) {
+  final m = _optRe.firstMatch(l);
+  if (m == null) return '';
+  final a = RegExp(r'\[([rclj])\]').firstMatch(m.group(0)!);
+  return a?.group(1) ?? '';
+}
+
+String stripSize(String l) => l.replaceFirst(_optRe, '');
+
+String composeLine(String body, double? size, String align) {
+  if (body.trim().isEmpty) return body;
+  final p = StringBuffer();
+  if (size != null) p.write('[${size.round()}] ');
+  if (align.isNotEmpty) p.write('[$align] ');
+  return '$p$body';
+}
+
+// جدا کردن «خانه‌ها» (مثلاً گزینه‌ها): هر جا دو فاصله یا بیشتر / Tab (بیرون از $...$)
+List<String> splitCells(String s) {
+  final out = <String>[];
+  final cur = StringBuffer();
+  var inDollar = false;
+  var i = 0;
+  bool isSp(String c) => c == ' ' || c == '\t' || c == '\u00a0';
+  while (i < s.length) {
+    final ch = s[i];
+    if (ch == r'$') {
+      inDollar = !inDollar;
+      cur.write(ch);
+      i++;
+      continue;
+    }
+    if (!inDollar && isSp(ch)) {
+      var j = i;
+      var units = 0;
+      while (j < s.length && isSp(s[j])) {
+        units += s[j] == '\t' ? 4 : 1;
+        j++;
+      }
+      if (units >= 2) {
+        if (cur.toString().trim().isNotEmpty) out.add(cur.toString().trim());
+        cur.clear();
+        i = j;
+        continue;
+      }
+    }
+    cur.write(ch);
+    i++;
+  }
+  if (cur.toString().trim().isNotEmpty) out.add(cur.toString().trim());
+  return out;
+}
 
 // جداسازی خط به بخش‌های (متن، بولد؟)
 List<(String, bool)> boldSpans(String l) {
@@ -1007,7 +1093,7 @@ class Hdr {
     return Hdr(v);
   }
 
-  String get type => ['full', 'mid', 'official'].contains(this['htype'])
+  String get type => ['full', 'mid', 'official', 'seal'].contains(this['htype'])
       ? this['htype']
       : 'full';
   double get logoSize =>
@@ -1045,6 +1131,31 @@ class Hdr {
         'پایه: ${this['grade']}      نام دبیر: ${this['teacher']}',
       ];
 
+  // ---- سربرگ با مهر آموزشگاه و کادر تصحیح ----
+  List<String> sealRight() => [
+        'نام :',
+        'نام خانوادگی :',
+        'نام پدر :',
+        'نام درس : ${this['subject']}',
+        'پایه : ${this['grade']}${this['level'].isEmpty ? '' : ' (${this['level']})'}',
+      ];
+
+  List<String> sealLeft(int n) => [
+        'تاریخ امتحان : ${this['date']}',
+        'ساعت شروع : ${this['start']}',
+        'مدت امتحان : ${this['duration']}',
+        'تعداد سوال : ${fa('$n')}',
+        'تعداد صفحه : ${this['pages']}',
+      ];
+
+  List<String> get sealMid => [
+        this['bism'],
+        this['province'],
+        this['district'],
+        this['school'],
+        this['round'],
+      ];
+
   List<String> get leftRows => [
         'نوبت امتحان: ${this['round']}',
         'تاریخ امتحان: ${this['date']}',
@@ -1066,9 +1177,10 @@ String rp(String s, {int sz = 22, bool b = false, bool rtl = true}) =>
     '${b ? '<w:b/><w:bCs/>' : ''}<w:sz w:val="$sz"/><w:szCs w:val="$sz"/>${rtl ? '<w:rtl/>' : ''}</w:rPr>'
     '<w:t xml:space="preserve">${esc(s)}</w:t></w:r>';
 
-String pp(String inner, {bool center = false, bool rtl = true}) =>
+String pp(String inner,
+        {bool center = false, bool rtl = true, String? jc}) =>
     '<w:p><w:pPr>${rtl ? '<w:bidi/>' : ''}<w:spacing w:before="40" w:after="40"/>'
-    '${center ? '<w:jc w:val="center"/>' : ''}</w:pPr>$inner</w:p>';
+    '${jc != null ? '<w:jc w:val="$jc"/>' : (center ? '<w:jc w:val="center"/>' : '')}</w:pPr>$inner</w:p>';
 
 String ruledLine() =>
     '<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="4" w:space="1" w:color="999999"/>'
@@ -1738,7 +1850,8 @@ class _HomeState extends State<Home> {
   }
 
   // ---------------- تبدیل فرمول به تصویر ----------------
-  Future<Fx?> renderFx(String tex, {required bool textMode}) async {
+  Future<Fx?> renderFx(String tex,
+      {required bool textMode, bool justify = false}) async {
     await ensureFxFont();
     final rtl = textMode ? lineRtl(tex) : hasPersian(tex);
     final key = GlobalKey();
@@ -1758,7 +1871,11 @@ class _HomeState extends State<Home> {
                   child: Container(
                     color: Colors.white,
                     padding: const EdgeInsets.all(4),
-                    child: fxLineWidget(tex, textMode: textMode, maxW: 1040),
+                    child: fxLineWidget(tex,
+                        textMode: textMode,
+                        maxW: 1040,
+                        justify: justify,
+                        boxW: 1100),
                   ),
                 ),
               ),
@@ -1800,7 +1917,8 @@ class _HomeState extends State<Home> {
       for (var k = 0; k < tl.length; k++) {
         final fl0 = stripFmt(tl[k]);
         if (!hasMathMark(fl0)) continue;
-        final f = await renderFx(fl0.trim(), textMode: true);
+        final f = await renderFx(fl0.trim(),
+            textMode: true, justify: lineAlign(tl[k]) == 'j');
         if (f != null) ls[k] = f;
       }
       out.add(QFx(fl, ls));
@@ -1983,47 +2101,72 @@ class _HomeState extends State<Home> {
     }
 
     // خط سؤال با بولد و اندازه‌ی دلخواه
-    pw.Widget qrich(String raw, {double size = 13}) {
-      final sz = lineSize(raw) ?? size;
-      final spans = boldSpans(stripSize(raw));
+    pw.Widget qinner(String txt, double sz, String al) {
+      final spans = boldSpans(txt);
       final plain = spans.map((e) => e.$1).join();
       final rtl = isRtl(plain);
+      final ta = al == 'c'
+          ? pw.TextAlign.center
+          : al == 'l'
+              ? pw.TextAlign.left
+              : al == 'r'
+                  ? pw.TextAlign.right
+                  : (rtl ? pw.TextAlign.right : pw.TextAlign.left);
+      final td = rtl ? pw.TextDirection.rtl : pw.TextDirection.ltr;
       final hasBold = spans.any((e) => e.$2);
       if (!hasBold) {
-        return pw.Align(
-          alignment: rtl ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
-          child: pw.Text(pdfNum(plain),
-              textDirection: rtl ? pw.TextDirection.rtl : pw.TextDirection.ltr,
-              textAlign: rtl ? pw.TextAlign.right : pw.TextAlign.left,
-              style: pw.TextStyle(fontSize: sz)),
-        );
+        return pw.Text(pdfNum(plain),
+            textDirection: td,
+            textAlign: ta,
+            style: pw.TextStyle(fontSize: sz));
       }
       if (spans.every((e) => e.$2)) {
-        return pw.Align(
-          alignment: rtl ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
-          child: pw.Text(pdfNum(plain),
-              textDirection: rtl ? pw.TextDirection.rtl : pw.TextDirection.ltr,
-              textAlign: rtl ? pw.TextAlign.right : pw.TextAlign.left,
-              style: pw.TextStyle(
-                  fontSize: sz, fontWeight: pw.FontWeight.bold)),
-        );
+        return pw.Text(pdfNum(plain),
+            textDirection: td,
+            textAlign: ta,
+            style: pw.TextStyle(fontSize: sz, fontWeight: pw.FontWeight.bold));
       }
-      return pw.Align(
-        alignment: rtl ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
-        child: pw.RichText(
-          textDirection: rtl ? pw.TextDirection.rtl : pw.TextDirection.ltr,
-          textAlign: rtl ? pw.TextAlign.right : pw.TextAlign.left,
-          text: pw.TextSpan(children: [
-            for (final sp in spans)
-              pw.TextSpan(
-                  text: pdfNum(sp.$1),
-                  style: pw.TextStyle(
-                      fontSize: sz,
-                      fontWeight:
-                          sp.$2 ? pw.FontWeight.bold : pw.FontWeight.normal)),
-          ]),
-        ),
+      return pw.RichText(
+        textDirection: td,
+        textAlign: ta,
+        text: pw.TextSpan(children: [
+          for (final sp in spans)
+            pw.TextSpan(
+                text: pdfNum(sp.$1),
+                style: pw.TextStyle(
+                    fontSize: sz,
+                    fontWeight:
+                        sp.$2 ? pw.FontWeight.bold : pw.FontWeight.normal)),
+        ]),
       );
+    }
+
+    pw.Alignment lineAl(String al, bool rtl) => al == 'c'
+        ? pw.Alignment.center
+        : al == 'l'
+            ? pw.Alignment.centerLeft
+            : al == 'r'
+                ? pw.Alignment.centerRight
+                : (rtl ? pw.Alignment.centerRight : pw.Alignment.centerLeft);
+
+    // خط سؤال با بولد، اندازه و چیدمان دلخواه
+    pw.Widget qrich(String raw, {double size = 13}) {
+      final sz = lineSize(raw) ?? size;
+      final al = lineAlign(raw);
+      final body = stripSize(raw);
+      final plain = boldSpans(body).map((e) => e.$1).join();
+      final rtl = isRtl(plain);
+      if (al == 'j') {
+        final cells = splitCells(body);
+        if (cells.length > 1) {
+          final ordered = rtl ? cells.reversed.toList() : cells;
+          return pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [for (final c in ordered) qinner(c, sz, '')],
+          );
+        }
+      }
+      return pw.Align(alignment: lineAl(al, rtl), child: qinner(body, sz, al));
     }
 
     pw.Widget fit(String s,
@@ -2151,7 +2294,104 @@ class _HomeState extends State<Home> {
       );
     }
 
-    final headerW = hdr.type == 'mid' ? midHeader() : fullHeader();
+    pw.Widget sealHeader() {
+      const rowH = 26.0;
+      final midL = hdr.sealMid;
+      final mid = pw.Container(
+        height: rowH * 5,
+        decoration: pw.BoxDecoration(border: pw.Border(left: side, right: side)),
+        child: pw.Column(
+          mainAxisAlignment: pw.MainAxisAlignment.center,
+          children: [
+            for (final line in midL)
+              pw.Padding(
+                padding: const pw.EdgeInsets.symmetric(vertical: 2.5),
+                child: fit(line,
+                    size: 11,
+                    b: true,
+                    al: pw.Alignment.center,
+                    ta: pw.TextAlign.center),
+              ),
+          ],
+        ),
+      );
+      pw.Widget colS(List<String> rows) => pw.Column(children: [
+            for (var k = 0; k < rows.length; k++)
+              hc(rows[k], last: k == rows.length - 1, h: rowH),
+          ]);
+      final sealCell = pw.Container(
+        width: 24,
+        height: rowH * 5,
+        alignment: pw.Alignment.center,
+        child: pw.Transform.rotateBox(
+          angle: math.pi / 2,
+          child: t('مهر آموزشگاه', size: 9, a: pw.TextAlign.center, bold: true),
+        ),
+      );
+      final top = pw.Container(
+        decoration: pw.BoxDecoration(border: pw.Border.all(width: 1.5)),
+        child: pw.Row(children: [
+          sealCell,
+          pw.Expanded(
+              flex: 3,
+              child: pw.Container(
+                  decoration: pw.BoxDecoration(border: pw.Border(left: side)),
+                  child: colS(hdr.sealLeft(qs.length)))),
+          pw.Expanded(flex: 4, child: mid),
+          pw.Expanded(flex: 3, child: colS(hdr.sealRight())),
+        ]),
+      );
+
+      pw.Widget cell2(String a, String b) => pw.Expanded(
+            flex: 3,
+            child: pw.Container(
+              decoration: pw.BoxDecoration(border: pw.Border(left: side)),
+              child: pw.Column(children: [
+                pw.Container(
+                    height: 22,
+                    alignment: pw.Alignment.centerRight,
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 5),
+                    decoration:
+                        pw.BoxDecoration(border: pw.Border(bottom: side)),
+                    child: fit(a, size: 10, b: true)),
+                pw.Container(
+                    height: 22,
+                    alignment: pw.Alignment.centerRight,
+                    padding: const pw.EdgeInsets.symmetric(horizontal: 5),
+                    child: fit(b, size: 10, b: true)),
+              ]),
+            ),
+          );
+      pw.Widget group(String label) => pw.Expanded(
+            child: pw.Row(children: [
+              cell2('نمره به عدد :', 'نمره به حروف :'),
+              cell2('نام دبیر :', 'تاریخ و امضا :'),
+              pw.Container(
+                width: 22,
+                height: 44,
+                color: PdfColors.grey300,
+                alignment: pw.Alignment.center,
+                child: pw.Transform.rotateBox(
+                  angle: math.pi / 2,
+                  child: t(label, size: 9, a: pw.TextAlign.center, bold: true),
+                ),
+              ),
+            ]),
+          );
+      final grading = pw.Container(
+        decoration: pw.BoxDecoration(border: pw.Border.all(width: 1.2)),
+        child: pw.Row(children: [
+          group('تجدید نظر'),
+          pw.Container(width: 1.2, height: 44, color: PdfColors.black),
+          group('تصحیح'),
+        ]),
+      );
+      return pw.Column(children: [top, pw.SizedBox(height: 6), grading]);
+    }
+
+    final headerW = hdr.type == 'mid'
+        ? midHeader()
+        : (hdr.type == 'seal' ? sealHeader() : fullHeader());
 
     pw.Widget vcell(String s) => pw.Container(
           height: 28,
@@ -2193,9 +2433,9 @@ class _HomeState extends State<Home> {
         final fx = fxs[i].lines[li];
         if (fx != null) {
           content.add(pw.SizedBox(height: 2));
+          final fal = lineAlign(l);
           content.add(pw.Align(
-            alignment:
-                fx.rtl ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
+            alignment: lineAl(fal == 'j' ? 'r' : fal, fx.rtl),
             child: pw.Image(pw.MemoryImage(fx.bytes),
                 width: fx.w * kFxScale,
                 height: fx.h * kFxScale,
@@ -2426,6 +2666,64 @@ class _HomeState extends State<Home> {
       body.write('</w:tbl>');
       body.write(
           '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>');
+    } else if (useHdr && hdr.type == 'seal') {
+      final right = hdr.sealRight();
+      final left = hdr.sealLeft(qs.length);
+      final midL = hdr.sealMid;
+      final midParas = midL
+          .map((l) => pp(rp(l, sz: fitSz(l, 20, 40), b: true), center: true))
+          .join();
+      body.write('<w:tbl>${tblPr(8)}<w:tblGrid>'
+          '<w:gridCol w:w="3200"/><w:gridCol w:w="4440"/><w:gridCol w:w="3200"/><w:gridCol w:w="500"/></w:tblGrid>');
+      for (var i = 0; i < 5; i++) {
+        body.write(trX(
+          tcX(pp(rp(right[i], sz: fitSz(right[i], 20, 26), b: true)), 3200,
+                  va: 'center') +
+              (i == 0
+                  ? tcX(midParas, 4440,
+                      vm: '<w:vMerge w:val="restart"/>', va: 'center')
+                  : tcX('<w:p/>', 4440, vm: '<w:vMerge/>')) +
+              tcX(pp(rp(left[i], sz: fitSz(left[i], 20, 26), b: true)), 3200,
+                  va: 'center') +
+              (i == 0
+                  ? tcX(pp(rp('مهر آموزشگاه', sz: 18, b: true), center: true),
+                      500,
+                      vm: '<w:vMerge w:val="restart"/>', td: true, va: 'center')
+                  : tcX('<w:p/>', 500, vm: '<w:vMerge/>', td: true)),
+          h: 420,
+        ));
+      }
+      body.write('</w:tbl>');
+      body.write(
+          '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="120" w:lineRule="exact"/></w:pPr></w:p>');
+      // کادر تصحیح و تجدید نظر
+      String lab(String t) => tcX(pp(rp(t, sz: 18, b: true), center: true), 500,
+          vm: '<w:vMerge w:val="restart"/>', td: true, va: 'center');
+      const labC = '<w:tc><w:tcPr><w:tcW w:w="500" w:type="dxa"/><w:vMerge/><w:textDirection w:val="btLr"/></w:tcPr><w:p/></w:tc>';
+      String c2(String a, int w) =>
+          tcX(pp(rp(a, sz: 20, b: true)), w, va: 'center');
+      body.write('<w:tbl>${tblPr(8)}<w:tblGrid>'
+          '<w:gridCol w:w="500"/><w:gridCol w:w="2640"/><w:gridCol w:w="2640"/>'
+          '<w:gridCol w:w="500"/><w:gridCol w:w="2530"/><w:gridCol w:w="2530"/></w:tblGrid>');
+      body.write(trX(
+          lab('تصحیح') +
+              c2('نام دبیر :', 2640) +
+              c2('نمره به عدد :', 2640) +
+              lab('تجدید نظر') +
+              c2('نام دبیر :', 2530) +
+              c2('نمره به عدد :', 2530),
+          h: 380));
+      body.write(trX(
+          labC +
+              c2('تاریخ و امضا :', 2640) +
+              c2('نمره به حروف :', 2640) +
+              labC +
+              c2('تاریخ و امضا :', 2530) +
+              c2('نمره به حروف :', 2530),
+          h: 380));
+      body.write('</w:tbl>');
+      body.write(
+          '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>');
     } else if (useHdr) {
       var logoXml = '';
       if (hdr.type == 'official' && hdr['logo'].isNotEmpty) {
@@ -2494,16 +2792,44 @@ class _HomeState extends State<Home> {
           continue;
         }
         final fx = fxs[i].lines[li];
+        final al = lineAlign(l);
         if (fx != null) {
+          final fjc = al == 'c'
+              ? 'center'
+              : al == 'l'
+                  ? 'left'
+                  : (al == 'r' || al == 'j')
+                      ? 'right'
+                      : (fx.rtl ? 'right' : 'left');
           c.write(addPic(fx.bytes, (fx.w * kFxScale * 12700).round(),
-              (fx.h * kFxScale * 12700).round(), fx.rtl ? 'right' : 'left'));
+              (fx.h * kFxScale * 12700).round(), fjc));
         } else {
-          final spans = boldSpans(stripSize(l));
+          final body = stripSize(l);
+          final spans = boldSpans(body);
           final r = isRtl(spans.map((e) => e.$1).join());
           final wsz = ((lineSize(l) ?? 12) * 2).round();
-          c.write(pp(
-              spans.map((e) => rp(e.$1, sz: wsz, b: e.$2, rtl: r)).join(),
-              rtl: r));
+          String runsOf(List<(String, bool)> sp) =>
+              sp.map((e) => rp(e.$1, sz: wsz, b: e.$2, rtl: r)).join();
+          final cells = al == 'j' ? splitCells(body) : <String>[];
+          if (cells.length > 1) {
+            // گزینه‌ها: یک جدول بدون خط، با ستون‌های هم‌عرض
+            final cw = 9900 ~/ cells.length;
+            c.write('<w:tbl><w:tblPr>${r ? '<w:bidiVisual/>' : ''}'
+                '<w:tblW w:w="${cw * cells.length}" w:type="dxa"/>'
+                '<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>'
+                '${'<w:gridCol w:w="$cw"/>' * cells.length}</w:tblGrid><w:tr>'
+                '${cells.map((cell) => tcX(pp(runsOf(boldSpans(cell)), rtl: r), cw)).join()}'
+                '</w:tr></w:tbl>'
+                '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>');
+          } else if (al == 'c') {
+            c.write(pp(runsOf(spans), rtl: r, jc: 'center'));
+          } else if (al == 'l') {
+            c.write(pp(runsOf(spans), rtl: false, jc: 'left'));
+          } else if (al == 'r') {
+            c.write(pp(runsOf(spans), rtl: false, jc: 'right'));
+          } else {
+            c.write(pp(runsOf(spans), rtl: r));
+          }
         }
       }
       for (final f in fxs[i].formulas) {
@@ -2911,6 +3237,8 @@ class _HeaderEditorState extends State<HeaderEditor> {
             'ساده: نام، مدرسه، کلاس، درس، تاریخ و دبیر', Icons.edit_note),
         typeCard('official', 'سربرگ رسمی با لوگو',
             'مثل سربرگ کامل + لوگوی مدرسه با اندازه‌ی قابل تنظیم', Icons.verified),
+        typeCard('seal', 'سربرگ با مهر آموزشگاه و کادر تصحیح',
+            'مهر آموزشگاه، تعداد سؤال خودکار، کادر تصحیح و تجدید نظر', Icons.approval),
         const SizedBox(height: 10),
         if (htype == 'official') ...[
           Card(
@@ -3092,7 +3420,7 @@ class _EditorState extends State<Editor> {
       final lb = _lineBounds(t, a, b);
       a = lb.$1;
       b = lb.$2;
-      final m = _szRe.firstMatch(t.substring(a, b));
+      final m = _optRe.firstMatch(t.substring(a, b));
       if (m != null) a += m.end;
     }
     if (a >= b) return;
@@ -3110,23 +3438,24 @@ class _EditorState extends State<Editor> {
     setState(() {});
   }
 
-  void setSize(int? n) {
+  void _mapLines(String Function(String) f) {
     final t = text.text;
     var sel = text.selection;
     if (!sel.isValid) sel = TextSelection.collapsed(offset: t.length);
     final lb = _lineBounds(t, sel.start, sel.end);
-    final block = t.substring(lb.$1, lb.$2).split('\n');
-    final out = block.map((l) {
-      final body = stripSize(l);
-      if (n == null || body.trim().isEmpty) return body;
-      return '[$n] $body';
-    }).join('\n');
+    final out = t.substring(lb.$1, lb.$2).split('\n').map(f).join('\n');
     text.value = TextEditingValue(
       text: t.replaceRange(lb.$1, lb.$2, out),
       selection: TextSelection.collapsed(offset: lb.$1 + out.length),
     );
     setState(() {});
   }
+
+  void setSize(int? n) => _mapLines(
+      (l) => composeLine(stripSize(l), n?.toDouble(), lineAlign(l)));
+
+  void setAlign(String a) =>
+      _mapLines((l) => composeLine(stripSize(l), lineSize(l), a));
 
   void ins(String s, int back) {
     final v = formula.value;
@@ -3234,7 +3563,7 @@ class _EditorState extends State<Editor> {
           onSelectionChanged: (s) => setState(() => type = s.first),
         ),
         const SizedBox(height: 16),
-        Row(children: [
+        Wrap(spacing: 8, runSpacing: 4, children: [
           FilledButton.tonalIcon(
             onPressed: toggleBold,
             icon: const Icon(Icons.format_bold),
@@ -3254,11 +3583,27 @@ class _EditorState extends State<Editor> {
               label: const Text('اندازه‌ی فونت'),
             ),
           ),
+          PopupMenuButton<String>(
+            tooltip: 'چیدمان خط',
+            onSelected: (v) => setAlign(v == 'd' ? '' : v),
+            itemBuilder: (c) => const [
+              PopupMenuItem(value: 'd', child: Text('پیش‌فرض')),
+              PopupMenuItem(value: 'r', child: Text('راست‌چین')),
+              PopupMenuItem(value: 'c', child: Text('وسط‌چین')),
+              PopupMenuItem(value: 'l', child: Text('چپ‌چین')),
+              PopupMenuItem(
+                  value: 'j', child: Text('پخش در عرض (گزینه‌ها تا لبه‌ی چپ)')),
+            ],
+            child: Chip(
+              avatar: const Icon(Icons.format_align_center, size: 18),
+              label: const Text('چیدمان خط'),
+            ),
+          ),
         ]),
         const Padding(
           padding: EdgeInsets.only(top: 4, bottom: 8),
           child: Text(
-              'بولد: متن را انتخاب کنید و «بولد» بزنید (بدون انتخاب، کل خط بولد می‌شود). اندازه برای خطی که مکان‌نما در آن است اعمال می‌شود. برای فاصله بین دو بخش، یک خط خالی بگذارید.',
+              'بولد: متن را انتخاب کنید و «بولد» بزنید. اندازه و چیدمان برای خطی که مکان‌نما در آن است اعمال می‌شود. فاصله‌ی چند اسپیسی در خروجی حفظ می‌شود. برای گزینه‌ها: بین هر گزینه دو اسپیس بگذارید و «چیدمان خط ← پخش در عرض» را بزنید تا گزینه‌ی آخر به لبه‌ی چپ برسد. برای فاصله بین دو بخش، یک خط خالی بگذارید.',
               style: TextStyle(fontSize: 11, color: Colors.black54)),
         ),
         field(text, 'متن سؤال (اگر صورت سؤال در تصویر است، خالی بگذارید)',
