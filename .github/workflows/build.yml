@@ -130,6 +130,10 @@ jobs:
           old = 'signingConfig = signingConfigs.getByName("debug")'
           assert old in s, 'debug signing line not found'
           s = s.replace(old, 'signingConfig = signingConfigs.getByName("release")')
+          # خاموش کردن lint نسخه‌ی release (خطای داخلی ابزار lint بیلد را می‌شکست)
+          if 'checkReleaseBuilds' not in s:
+              assert 'android {' in s, 'android block not found'
+              s = s.replace('android {', 'android {\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }', 1)
           open(p, 'w', encoding='utf-8').write(s)
           print('patched')
           PY
@@ -141,12 +145,19 @@ jobs:
 
       - run: flutter pub get
 
-      - name: Build APK (retry on network errors)
+      - name: Build APK (retry only on network errors)
         run: |
           for i in 1 2 3 4 5 6; do
-            flutter build apk --release --build-number=${{ github.run_number }} && exit 0
-            echo "Build failed (attempt $i), retrying in 90s..."
-            sleep 90
+            if flutter build apk --release --build-number=${{ github.run_number }} 2>&1 | tee build.log; then
+              if [ -f build/app/outputs/flutter-apk/app-release.apk ]; then exit 0; fi
+            fi
+            if grep -qiE "Could not (GET|resolve|download)|Server returned HTTP|Gateway Time-out|timed out|Connection (reset|refused)|Received status code 5" build.log; then
+              echo "Network error (attempt $i), retrying in 90s..."
+              sleep 90
+            else
+              echo "Build failed with a non-network error; not retrying."
+              exit 1
+            fi
           done
           exit 1
 
