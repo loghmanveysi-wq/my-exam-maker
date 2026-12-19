@@ -574,6 +574,15 @@ class _MP {
         out.add(MGroup(c, close, inner));
         continue;
       }
+      if (c == '|' && s.indexOf('|', i + 1) >= 0) {
+        // قدر مطلق: |x|
+        flush();
+        i++;
+        final inner = parseSeq('|');
+        if (i < s.length && s[i] == '|') i++;
+        out.add(MGroup('|', '|', inner));
+        continue;
+      }
       if (c == '√') {
         flush();
         i++;
@@ -656,6 +665,12 @@ class _MP {
       final inner = parseSeq(close);
       if (i < s.length && s[i] == close) i++;
       return [applyScripts(MGroup(c, close, inner))];
+    }
+    if (c == '|' && s.indexOf('|', i + 1) >= 0) {
+      i++;
+      final inner = parseSeq('|');
+      if (i < s.length && s[i] == '|') i++;
+      return [applyScripts(MGroup('|', '|', inner))];
     }
     final b = StringBuffer();
     while (i < s.length && _opRun.hasMatch(s[i])) {
@@ -740,13 +755,13 @@ TextStyle _mStyle(double fs) => TextStyle(
     height: 1.2,
     decoration: TextDecoration.none);
 
-// نمایش بخش غیرفارسی فرمول با همان فونت ریاضی (KaTeX) قبلی؛
-// اگر ارقام فارسی داشته باشد با فونت فارسی چاپ می‌شود
-Widget _mTex(String t, double fs) {
+// نمایش بخش غیرفارسی فرمول با همان فونت ریاضی (KaTeX)؛
+// ارقام فارسی (مثلاً ۲x+۳) جدا و با فونت فارسی چاپ می‌شوند و بقیه با KaTeX
+final _mNum = RegExp(
+    r'[\u06F0-\u06F9\u0660-\u0669]+(?:[.\u066B][\u06F0-\u06F9\u0660-\u0669]+)?');
+
+Widget _mTexPlain(String t, double fs, {bool pad = false}) {
   if (t.trim().isEmpty) return SizedBox(width: fs * 0.3);
-  if (RegExp(r'[\u06F0-\u06F9\u0660-\u0669]').hasMatch(t)) {
-    return Text(t.trim(), style: _mStyle(fs), textDirection: TextDirection.ltr);
-  }
   final tex = t
       .trim()
       .replaceAll('{', r'\{')
@@ -754,7 +769,7 @@ Widget _mTex(String t, double fs) {
       .replaceAll('%', r'\%')
       .replaceAll('#', r'\#')
       .replaceAll('&', r'\&');
-  return Directionality(
+  final w = Directionality(
     textDirection: TextDirection.ltr,
     child: Math.tex(
       tex,
@@ -762,6 +777,30 @@ Widget _mTex(String t, double fs) {
       onErrorFallback: (_) =>
           Text(t.trim(), style: _mStyle(fs), textDirection: TextDirection.ltr),
     ),
+  );
+  return pad ? Padding(padding: EdgeInsets.symmetric(horizontal: fs * 0.1), child: w) : w;
+}
+
+Widget _mTex(String t, double fs) {
+  if (t.trim().isEmpty) return SizedBox(width: fs * 0.3);
+  if (!_mNum.hasMatch(t)) return _mTexPlain(t, fs);
+  final kids = <Widget>[];
+  var last = 0;
+  for (final m in _mNum.allMatches(t)) {
+    if (m.start > last) {
+      kids.add(_mTexPlain(t.substring(last, m.start), fs, pad: true));
+    }
+    kids.add(Text(m.group(0)!,
+        style: _mStyle(fs), textDirection: TextDirection.ltr));
+    last = m.end;
+  }
+  if (last < t.length) kids.add(_mTexPlain(t.substring(last), fs, pad: true));
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: kids),
   );
 }
 
@@ -806,6 +845,26 @@ Widget _mNode(MNode n, double fs) {
       ),
     );
   }
+  if (n is MGroup && n.o == '|') {
+    // قدر مطلق: خط‌های عمودی به اندازه‌ی ارتفاع محتوا
+    Widget bar() => Container(
+        width: 1.4,
+        margin: EdgeInsets.symmetric(horizontal: fs * 0.05),
+        color: Colors.black);
+    return IntrinsicHeight(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          bar(),
+          Padding(
+              padding: EdgeInsets.symmetric(horizontal: fs * 0.08, vertical: 1),
+              child: _mSlot(n.a, fs)),
+          bar(),
+        ],
+      ),
+    );
+  }
   if (n is MGroup) {
     return Row(mainAxisSize: MainAxisSize.min, children: [
       _mTex(n.o, fs),
@@ -827,12 +886,18 @@ Widget _mNode(MNode n, double fs) {
       if (n.sup == null) side.add(SizedBox(height: gap));
       side.add(_mSeq(n.sub!, small));
     }
+    // اگر پایه خالی باشد (مثل ^14_6C) بالانویس/زیرنویس سمت چپ نماد قرار می‌گیرد
+    final pre = n.base is MText && (n.base as MText).s.isEmpty;
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        _mNode(n.base, fs),
-        Column(mainAxisSize: MainAxisSize.min, children: side),
+        if (!pre) _mNode(n.base, fs),
+        Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment:
+                pre ? CrossAxisAlignment.end : CrossAxisAlignment.center,
+            children: side),
       ],
     );
   }
@@ -3332,9 +3397,13 @@ class _EditorState extends State<Editor> {
   // (برچسب دکمه، متن درج‌شده، تعداد نویسه‌ی بازگشت مکان‌نما از انتها)
   static const syms = <(String, String, int)>[
     ('کسر  a⁄b', '()/()', 4),
-    ('توان  xⁿ', '^()', 1),
-    ('اندیس  xₙ', '_()', 1),
+    ('بالا راست (توان)', '^()', 1),
+    ('پایین راست (اندیس)', '_()', 1),
+    ('بالا چپ', ' ^()', 1),
+    ('پایین چپ', ' _()', 1),
     ('ریشه  √', '√()', 1),
+    ('قدر مطلق | |', '||', 1),
+    ('بالا و پایین چپ (جرمی/اتمی)', ' ^()_()', 4),
     ('( )', '()', 1),
     ('[ ]', '[]', 1),
     ('{ }  مجموعه', '{}', 1),
@@ -3670,7 +3739,7 @@ class _EditorState extends State<Editor> {
               fillColor: Colors.white,
               helperMaxLines: 3,
               helperText:
-                  'کسر: ۱/۲ یا (x+1)/(2)   •   توان: x^2   •   اندیس: x_1   •   ریشه: √(x)\nکلمات فارسی را هر جا خواستید بنویسید. زیر کادر، شکل نهایی نمایش داده می‌شود.',
+                  'کسر: ۱/۲ یا (x+1)/(2)   •   توان: x^2   •   اندیس: x_1   •   ریشه: √(x)   •   قدر مطلق: |x|\nعدد جرمی/اتمی (سمت چپ نماد): ^14_6C (اول خط یا بعد از فاصله)   •   ارقام و کلمات فارسی را هر جا خواستید بنویسید.',
               labelText: 'فرمول را بنویسید (هر خط یک فرمول)',
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
             ),
